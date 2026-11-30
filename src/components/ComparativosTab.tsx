@@ -68,8 +68,9 @@ const ComparativosTab: React.FC = () => {
           const snapshot = await getDocs(collection(db, `stations/${station.code}/yearly_readings`));
           
           const valuesByYear: Record<string, number> = {};
-          const targetDayValues: number[] = [];
           const monthValuesList: number[] = [];
+          const allReadingsByMonth: Record<number, number[]> = {};
+          for (let m = 1; m <= 12; m++) allReadingsByMonth[m] = [];
           
           snapshot.forEach(doc => {
              const year = doc.id;
@@ -77,31 +78,64 @@ const ComparativosTab: React.FC = () => {
              
              const val = readings[targetMMDD];
              if (val !== undefined && val !== null) {
-               targetDayValues.push(val);
                if (targetYears.includes(year)) {
                  valuesByYear[year] = val;
                }
              }
              
              Object.keys(readings).forEach(md => {
-               if (md.startsWith(targetMonth + '-')) {
-                 const v = readings[md];
-                 if (v !== undefined && v !== null) {
+               const v = readings[md];
+               if (v !== undefined && v !== null) {
+                 const mNum = parseInt(md.split('-')[0], 10);
+                 if (mNum >= 1 && mNum <= 12) {
+                   allReadingsByMonth[mNum].push(v);
+                 }
+                 if (md.startsWith(targetMonth + '-')) {
                    monthValuesList.push(v);
                  }
                }
              });
           });
           
-          let estatisticasMedia: number | null = null;
-          let estatisticasSD = 0;
-          
-          if (targetDayValues.length > 0) {
-             const sum = targetDayValues.reduce((a,b)=>a+b, 0);
-             estatisticasMedia = sum / targetDayValues.length;
-             let varSum = 0;
-             for (const v of targetDayValues) varSum += Math.pow(v - estatisticasMedia, 2);
-             estatisticasSD = Math.sqrt(varSum / targetDayValues.length);
+          // Calcula média e desvio padrão mensais (mesmo critério do EstatisticaChart.tsx)
+          const monthlyStats: Record<number, { mean: number; sd: number }> = {};
+          for (let m = 1; m <= 12; m++) {
+            const vals = allReadingsByMonth[m];
+            if (vals.length > 0) {
+              const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+              let varSum = 0;
+              for (const v of vals) varSum += Math.pow(v - mean, 2);
+              const sd = Math.sqrt(varSum / vals.length);
+              monthlyStats[m] = { mean, sd };
+            }
+          }
+
+          // Interpola linearmente entre o dia 15 dos meses adjacentes (idêntico à curva do gráfico de Anomalias)
+          const daysInMonths = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+          const mNum = parseInt(targetMonth, 10);
+          const dNum = parseInt(targetDay, 10);
+          const monthStat = monthlyStats[mNum] || null;
+          let anomalyMean: number | null = monthStat ? monthStat.mean : null;
+          let anomalySD = monthStat ? monthStat.sd : 0;
+
+          if (dNum >= 15) {
+            const nextM = mNum === 12 ? 1 : mNum + 1;
+            const s1 = monthlyStats[mNum];
+            const s2 = monthlyStats[nextM];
+            if (s1 && s2) {
+              const frac = (dNum - 15) / daysInMonths[mNum - 1];
+              anomalyMean = s1.mean + (s2.mean - s1.mean) * frac;
+              anomalySD = s1.sd + (s2.sd - s1.sd) * frac;
+            }
+          } else {
+            const prevM = mNum === 1 ? 12 : mNum - 1;
+            const s1 = monthlyStats[prevM];
+            const s2 = monthlyStats[mNum];
+            if (s1 && s2) {
+              const frac = ((daysInMonths[prevM - 1] - 15) + dNum) / daysInMonths[prevM - 1];
+              anomalyMean = s1.mean + (s2.mean - s1.mean) * frac;
+              anomalySD = s1.sd + (s2.sd - s1.sd) * frac;
+            }
           }
           
           const rowData: Record<string, number | null> = {};
@@ -139,8 +173,8 @@ const ComparativosTab: React.FC = () => {
 
           const currentLevel = rowData[lastYear] ?? null;
           let anomaly = { text: 'Sem dados', bg: '#f9fafb', fg: '#9ca3af' };
-          if (currentLevel !== null && estatisticasMedia !== null) {
-             anomaly = getAnomalyTheme(currentLevel, estatisticasMedia, estatisticasSD);
+          if (currentLevel !== null && anomalyMean !== null) {
+             anomaly = getAnomalyTheme(currentLevel, anomalyMean, anomalySD);
           }
           
           // Máscara para Tucuruí: forçar como "Sem anomalia"
@@ -156,7 +190,7 @@ const ComparativosTab: React.FC = () => {
             currentLevel,
             monthMin,
             monthMax,
-            monthMean: estatisticasMedia,
+            monthMean: monthStat ? monthStat.mean : null,
             anomalyText: anomaly.text,
             anomalyBg: anomaly.bg,
             anomalyFg: anomaly.fg
